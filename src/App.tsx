@@ -43,8 +43,20 @@ import {
   Zap,
   Database,
   Code2,
-  Sliders
+  Sliders,
+  LogIn,
+  LogOut,
+  Phone,
+  ShieldCheck
 } from 'lucide-react';
+import { SocialUser, CallType, CallStatus } from './types/social';
+import { api, getStoredToken, clearStoredToken } from './services/api';
+import { socket } from './services/socket';
+import { AuthModal } from './components/social/AuthModal';
+import { FriendsModal } from './components/social/FriendsModal';
+import { ChatModal } from './components/social/ChatModal';
+import { CallModal } from './components/social/CallModal';
+import { UserProfileModal } from './components/social/UserProfileModal';
 
 // ============================================================================
 // 1. SUPABASE-READY TYPESCRIPT MODELS (/src/types/orbit.ts equivalent)
@@ -648,7 +660,7 @@ interface GenerativeCanvasProps {
   className?: string;
 }
 
-const GenerativeMotionCanvas: React.FC<GenerativeCanvasProps> = ({
+const GenerativeCanvas: React.FC<GenerativeCanvasProps> = ({
   preset = 'nebula',
   isPlaying,
   className = '',
@@ -1057,6 +1069,7 @@ interface FeedCardProps {
   onToast: (msg: string) => void;
   globalMuted: boolean;
   onToggleGlobalMute: () => void;
+  onViewProfile?: (username: string) => void;
 }
 
 const FeedCard: React.FC<FeedCardProps> = ({
@@ -1072,6 +1085,7 @@ const FeedCard: React.FC<FeedCardProps> = ({
   onToast,
   globalMuted,
   onToggleGlobalMute,
+  onViewProfile,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -1096,15 +1110,18 @@ const FeedCard: React.FC<FeedCardProps> = ({
 
       {/* Card Header */}
       <div className="flex items-center justify-between gap-3 mb-3.5">
-        <div className="flex items-center gap-3 min-w-0">
+        <div
+          onClick={() => onViewProfile && onViewProfile(post.author.handle)}
+          className={`flex items-center gap-3 min-w-0 ${onViewProfile ? 'cursor-pointer group' : ''}`}
+        >
           <div
-            className={`w-10 h-10 rounded-full ${post.author.avatarColor} text-white font-semibold text-sm flex items-center justify-center shrink-0`}
+            className={`w-10 h-10 rounded-full ${post.author.avatarColor} text-white font-semibold text-sm flex items-center justify-center shrink-0 shadow-xs group-hover:opacity-90 transition-opacity`}
           >
             {post.author.initials}
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold text-[15px] text-[#111827] dark:text-[#F3F4F6] truncate">
+              <span className="font-semibold text-[15px] text-[#111827] dark:text-[#F3F4F6] truncate group-hover:text-[#4F46E5] dark:group-hover:text-indigo-400 transition-colors">
                 {post.author.name}
               </span>
               <span className="text-xs text-gray-500 dark:text-gray-400 truncate">
@@ -1407,6 +1424,7 @@ interface SparksExploreViewProps {
   onToggleJoinOrbit: (orbitId: string) => void;
   globalMuted: boolean;
   onToggleGlobalMute: () => void;
+  onViewProfile?: (username: string) => void;
 }
 
 const SparksExploreView: React.FC<SparksExploreViewProps> = ({
@@ -1420,6 +1438,7 @@ const SparksExploreView: React.FC<SparksExploreViewProps> = ({
   onToggleJoinOrbit,
   globalMuted,
   onToggleGlobalMute,
+  onViewProfile,
 }) => {
   const [mode, setMode] = useState<'sparks' | 'explore'>('sparks');
   const [searchQuery, setSearchQuery] = useState('');
@@ -1515,14 +1534,19 @@ const SparksExploreView: React.FC<SparksExploreViewProps> = ({
 
               {/* Bottom-Left Creator & Loop Overlay */}
               <div className="absolute bottom-5 left-4 right-20 text-white space-y-2.5">
-                <div className="flex items-center gap-2.5">
+                <div
+                  onClick={() => onViewProfile && onViewProfile(spark.author.handle)}
+                  className={`flex items-center gap-2.5 ${
+                    onViewProfile ? 'cursor-pointer hover:opacity-90' : ''
+                  }`}
+                >
                   <div
-                    className={`w-9 h-9 rounded-full ${spark.author.avatarColor} flex items-center justify-center text-xs font-bold shrink-0`}
+                    className={`w-9 h-9 rounded-full ${spark.author.avatarColor} flex items-center justify-center text-xs font-bold shrink-0 shadow-xs`}
                   >
                     {spark.author.initials}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold truncate">
+                    <div className="text-sm font-semibold truncate hover:underline">
                       {spark.author.handle}
                     </div>
                     {spark.orbitName && spark.orbitSlug && (
@@ -2229,6 +2253,25 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'home' | 'sparks' | 'orbits' | 'profile'>('home');
   const [selectedOrbitSlug, setSelectedOrbitSlug] = useState<string | null>(null);
 
+  // Real Human User & Social State
+  const [currentUser, setCurrentUser] = useState<SocialUser | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('register');
+  const [friendsModalOpen, setFriendsModalOpen] = useState(false);
+  const [friendsModalTab, setFriendsModalTab] = useState<'friends' | 'find' | 'requests'>('friends');
+  const [chatModalOpen, setChatModalOpen] = useState(false);
+  const [activeChatFriend, setActiveChatFriend] = useState<SocialUser | null>(null);
+  const [callModalOpen, setCallModalOpen] = useState(false);
+  const [callTargetUser, setCallTargetUser] = useState<SocialUser | null>(null);
+  const [callType, setCallType] = useState<CallType>('audio');
+  const [callInitialStatus, setCallInitialStatus] = useState<CallStatus>('outgoing');
+  const [incomingCallOffer, setIncomingCallOffer] = useState<RTCSessionDescriptionInit | null>(null);
+  const [viewingProfileUser, setViewingProfileUser] = useState<SocialUser | null>(null);
+  const [userProfileModalOpen, setUserProfileModalOpen] = useState(false);
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+
   // Feed & App Data State
   const [user, setUser] = useState<UserProfile>(INITIAL_USER);
   const [orbits, setOrbits] = useState<OrbitCommunity[]>(INITIAL_ORBITS);
@@ -2263,6 +2306,101 @@ export default function App() {
     if (darkMode) root.classList.add('dark');
     else root.classList.remove('dark');
   }, [darkMode]);
+
+  // Authenticate from stored token on mount
+  useEffect(() => {
+    const token = getStoredToken();
+    if (token) {
+      api.getMe()
+        .then((res) => {
+          setCurrentUser(res.user);
+          socket.connect();
+        })
+        .catch(() => {
+          clearStoredToken();
+        });
+    }
+  }, []);
+
+  // Update social counters & Socket event listeners
+  useEffect(() => {
+    if (!currentUser) {
+      socket.disconnect();
+      setPendingRequestsCount(0);
+      setUnreadMessagesCount(0);
+      return;
+    }
+
+    // Refresh friends requests & unread counts
+    const refreshSocialCounters = () => {
+      api.getFriendRequests()
+        .then((r) => setPendingRequestsCount(r.incoming.length))
+        .catch(() => {});
+      api.getConversations()
+        .then((c) => {
+          const totalUnread = c.conversations.reduce((acc, conv) => acc + conv.unreadCount, 0);
+          setUnreadMessagesCount(totalUnread);
+        })
+        .catch(() => {});
+    };
+
+    refreshSocialCounters();
+
+    // Listeners
+    const cleanReq = socket.on('friend:request', (data: any) => {
+      setPendingRequestsCount((c) => c + 1);
+      const senderName = data.payload?.sender?.displayName || data.payload?.sender?.username || 'Someone';
+      showToast(`New friend request from ${senderName}`);
+    });
+
+    const cleanAcc = socket.on('friend:accepted', (data: any) => {
+      const friendName = data.payload?.friend?.displayName || data.payload?.friend?.username || 'A friend';
+      showToast(`${friendName} accepted your friend request!`);
+    });
+
+    const cleanMsg = socket.on('message:new', (data: any) => {
+      const msg = data.payload;
+      if (!chatModalOpen || activeChatFriend?.username.toLowerCase() !== msg.from.toLowerCase()) {
+        setUnreadMessagesCount((c) => c + 1);
+        showToast(`New message from @${msg.from}`);
+      }
+    });
+
+    const cleanCall = socket.on('call:initiate', (data: any) => {
+      api.getUserProfile(data.from)
+        .then((res) => {
+          setCallTargetUser(res.user);
+          setCallType(data.callType || 'audio');
+          setCallInitialStatus('incoming');
+          setIncomingCallOffer(data.offer);
+          setCallModalOpen(true);
+        })
+        .catch(() => {
+          setCallTargetUser({
+            id: data.from,
+            username: data.from,
+            displayName: data.from,
+            avatarColor: 'bg-indigo-600',
+            bio: '',
+            skills: [],
+            createdAt: '',
+            lastActive: '',
+            isOnline: true,
+          });
+          setCallType(data.callType || 'audio');
+          setCallInitialStatus('incoming');
+          setIncomingCallOffer(data.offer);
+          setCallModalOpen(true);
+        });
+    });
+
+    return () => {
+      cleanReq();
+      cleanAcc();
+      cleanMsg();
+      cleanCall();
+    };
+  }, [currentUser, chatModalOpen, activeChatFriend?.username]);
 
   // Live Ticking Countdown for Active Pulse Sprints
   useEffect(() => {
@@ -2425,15 +2563,23 @@ export default function App() {
       'id' | 'author' | 'createdAt' | 'likes' | 'isLiked' | 'isBookmarked' | 'comments'
     >
   ) => {
+    const authorId = currentUser ? currentUser.id : user.id;
+    const authorName = currentUser ? (currentUser.displayName || currentUser.username) : user.name;
+    const authorHandle = currentUser ? `@${currentUser.username}` : user.handle;
+    const authorInitials = (currentUser ? (currentUser.displayName || currentUser.username) : user.name)
+      .substring(0, 2)
+      .toUpperCase();
+    const authorAvatarColor = currentUser ? (currentUser.avatarColor || 'bg-indigo-600') : user.avatarColor;
+
     const newPost: Post = {
       ...draft,
       id: `post-${Date.now()}`,
       author: {
-        id: user.id,
-        name: user.name,
-        handle: user.handle,
-        initials: user.initials,
-        avatarColor: user.avatarColor,
+        id: authorId,
+        name: authorName,
+        handle: authorHandle,
+        initials: authorInitials,
+        avatarColor: authorAvatarColor,
       },
       createdAt: 'Just now',
       likes: 1,
@@ -2450,6 +2596,107 @@ export default function App() {
       setActiveTab('home');
       setSelectedOrbitSlug(null);
       showToast('Published to your Orbit feed');
+    }
+  };
+
+  // Social Action Handlers
+  const handleLogOut = () => {
+    clearStoredToken();
+    setCurrentUser(null);
+    socket.disconnect();
+    setUserMenuOpen(false);
+    showToast('Signed out of ORBIT');
+  };
+
+  const handleStartCallWithFriend = (target: SocialUser, type: 'audio' | 'video') => {
+    if (!currentUser) {
+      setAuthModalMode('login');
+      setAuthModalOpen(true);
+      return;
+    }
+    setCallTargetUser(target);
+    setCallType(type);
+    setCallInitialStatus('outgoing');
+    setIncomingCallOffer(null);
+    setCallModalOpen(true);
+  };
+
+  const handleOpenChatWithFriend = (friend: SocialUser) => {
+    if (!currentUser) {
+      setAuthModalMode('login');
+      setAuthModalOpen(true);
+      return;
+    }
+    setActiveChatFriend(friend);
+    setChatModalOpen(true);
+  };
+
+  const handleOpenUserProfile = async (userOrUsername: SocialUser | string) => {
+    if (typeof userOrUsername === 'string') {
+      try {
+        const clean = userOrUsername.replace(/^@/, '');
+        const res = await api.getUserProfile(clean);
+        setViewingProfileUser(res.user);
+        setUserProfileModalOpen(true);
+      } catch {
+        showToast(`User ${userOrUsername} not found`);
+      }
+    } else {
+      setViewingProfileUser(userOrUsername);
+      setUserProfileModalOpen(true);
+    }
+  };
+
+  const handleSendFriendRequest = async (targetUsername: string) => {
+    if (!currentUser) {
+      setAuthModalMode('login');
+      setAuthModalOpen(true);
+      return;
+    }
+    try {
+      await api.sendFriendRequest(targetUsername);
+      showToast(`Friend request sent to @${targetUsername}`);
+      if (viewingProfileUser) {
+        setViewingProfileUser({
+          ...viewingProfileUser,
+          relationship: 'request_sent',
+        });
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Failed to send request');
+    }
+  };
+
+  const handleAcceptFriendRequest = async (requestId: string) => {
+    try {
+      await api.respondFriendRequest(requestId, 'accept');
+      showToast('Friend request accepted!');
+      setPendingRequestsCount((c) => Math.max(0, c - 1));
+      if (viewingProfileUser) {
+        setViewingProfileUser({
+          ...viewingProfileUser,
+          relationship: 'friends',
+          friendsCount: (viewingProfileUser.friendsCount || 0) + 1,
+        });
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Failed to accept request');
+    }
+  };
+
+  const handleRemoveFriend = async (friendUsername: string) => {
+    try {
+      await api.removeFriend(friendUsername);
+      showToast(`Removed @${friendUsername} from friends`);
+      if (viewingProfileUser) {
+        setViewingProfileUser({
+          ...viewingProfileUser,
+          relationship: 'none',
+          friendsCount: Math.max(0, (viewingProfileUser.friendsCount || 1) - 1),
+        });
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Failed to remove friend');
     }
   };
 
@@ -2534,16 +2781,53 @@ export default function App() {
               </span>
             </button>
 
-            <div className="flex items-center gap-1.5">
-              {/* Phase 2 Supabase Blueprint Trigger */}
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              {/* Friends & Connections Button */}
               <button
                 type="button"
-                onClick={() => setSchemaModalOpen(true)}
-                aria-label="Supabase Phase 2 Schema"
-                title="Supabase Schema & Storage Blueprint"
-                className="w-11 h-11 rounded-full flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-200/60 dark:hover:bg-white/5 transition-colors"
+                onClick={() => {
+                  if (!currentUser) {
+                    setAuthModalMode('login');
+                    setAuthModalOpen(true);
+                  } else {
+                    setFriendsModalTab('friends');
+                    setFriendsModalOpen(true);
+                  }
+                }}
+                aria-label="Friends & Connections"
+                title="Friends & Connections"
+                className="relative w-11 h-11 rounded-full flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-200/60 dark:hover:bg-white/5 transition-colors"
               >
-                <Database className="w-5 h-5" />
+                <Users className="w-5 h-5" />
+                {pendingRequestsCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shadow-xs">
+                    {pendingRequestsCount}
+                  </span>
+                )}
+              </button>
+
+              {/* Direct Messages Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentUser) {
+                    setAuthModalMode('login');
+                    setAuthModalOpen(true);
+                  } else {
+                    setFriendsModalTab('friends');
+                    setFriendsModalOpen(true);
+                  }
+                }}
+                aria-label="Direct Messages"
+                title="Direct Messages"
+                className="relative w-11 h-11 rounded-full flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-200/60 dark:hover:bg-white/5 transition-colors"
+              >
+                <MessageCircle className="w-5 h-5" />
+                {unreadMessagesCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#4F46E5] text-white text-[10px] font-bold flex items-center justify-center shadow-xs">
+                    {unreadMessagesCount}
+                  </span>
+                )}
               </button>
 
               {/* Light / Dark Mode Toggle */}
@@ -2556,45 +2840,91 @@ export default function App() {
                 {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
               </button>
 
-              {/* Notifications Bell */}
-              <div className="relative">
+              {/* User Account Pill or Sign In Button */}
+              {currentUser ? (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setUserMenuOpen((o) => !o)}
+                    className="min-h-[40px] pl-1.5 pr-3 py-1 rounded-full bg-white dark:bg-[#13161E] border border-[#EAECEF] dark:border-[#1F2430] flex items-center gap-2 hover:border-[#4F46E5] transition-colors"
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-full ${
+                        currentUser.avatarColor || 'bg-indigo-600'
+                      } text-white font-bold text-xs flex items-center justify-center`}
+                    >
+                      {(currentUser.displayName || currentUser.username)
+                        .substring(0, 2)
+                        .toUpperCase()}
+                    </div>
+                    <span className="text-xs font-semibold max-w-[80px] sm:max-w-[110px] truncate text-[#111827] dark:text-[#F3F4F6]">
+                      @{currentUser.username}
+                    </span>
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  </button>
+
+                  {userMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-10"
+                        onClick={() => setUserMenuOpen(false)}
+                      />
+                      <div className="absolute right-0 top-12 z-20 w-56 rounded-2xl bg-white dark:bg-[#1A1E29] border border-[#EAECEF] dark:border-[#262C3A] py-1.5 shadow-xl space-y-1">
+                        <div className="px-4 py-2 border-b border-[#EAECEF] dark:border-[#262C3A]">
+                          <span className="text-xs font-bold block truncate">
+                            {currentUser.displayName || currentUser.username}
+                          </span>
+                          <span className="text-[11px] text-gray-500 dark:text-gray-400 font-mono">
+                            @{currentUser.username}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            setActiveTab('profile');
+                          }}
+                          className="w-full px-4 py-2 text-left text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-white/5 flex items-center gap-2"
+                        >
+                          <User className="w-3.5 h-3.5" />
+                          <span>My Profile</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            setFriendsModalOpen(true);
+                          }}
+                          className="w-full px-4 py-2 text-left text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-white/5 flex items-center gap-2"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Friends & Discovery</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleLogOut}
+                          className="w-full px-4 py-2 text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-gray-50 dark:hover:bg-white/5 flex items-center gap-2 border-t border-[#EAECEF] dark:border-[#262C3A]"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Sign Out</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setNotificationsOpen((o) => !o)}
-                  aria-label="Notifications"
-                  className="relative w-11 h-11 rounded-full flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-200/60 dark:hover:bg-white/5 transition-colors"
+                  onClick={() => {
+                    setAuthModalMode('login');
+                    setAuthModalOpen(true);
+                  }}
+                  className="min-h-[40px] px-3.5 rounded-full bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
                 >
-                  <Bell className="w-5 h-5" />
-                  <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[#F43F5E]" />
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Sign In</span>
                 </button>
-
-                {notificationsOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-10"
-                      onClick={() => setNotificationsOpen(false)}
-                    />
-                    <div className="absolute right-0 top-12 z-20 w-80 rounded-2xl bg-white dark:bg-[#13161E] border border-[#EAECEF] dark:border-[#1F2430] p-4 shadow-xl space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold">Activity</span>
-                        <span className="text-xs text-[#4F46E5] dark:text-indigo-400">
-                          Calm digest
-                        </span>
-                      </div>
-                      <div className="space-y-2.5 text-xs">
-                        <div className="p-2.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0A0C10]">
-                          <span className="font-semibold">@maya.ui</span> invited you to test
-                          tablet bottom-sheet physics.
-                        </div>
-                        <div className="p-2.5 rounded-xl bg-[#F8F9FA] dark:bg-[#0A0C10]">
-                          <span className="font-semibold">@devon_builds</span> remixed your
-                          Design Systems token thread.
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
+              )}
             </div>
           </div>
         </header>
@@ -2608,6 +2938,42 @@ export default function App() {
           ---------------------------------------------------------------- */}
           {activeTab === 'home' && (
             <div className="max-w-2xl mx-auto px-4 pt-4 space-y-5">
+              {/* Real Human Social Welcome Banner for Guests */}
+              {!currentUser && (
+                <div className="p-4 rounded-3xl bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-transparent border border-indigo-500/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#4F46E5] dark:text-indigo-400">
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Real Human Social Network</span>
+                    </div>
+                    <p className="text-xs text-gray-600 dark:text-gray-300 mt-1">
+                      No bots or fake accounts. Register with just a unique username and password to connect with real friends, chat in real-time, and make WebRTC voice & video calls.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalMode('register');
+                        setAuthModalOpen(true);
+                      }}
+                      className="min-h-[38px] px-4 rounded-xl bg-[#4F46E5] text-white text-xs font-semibold hover:bg-indigo-700 transition-colors shadow-xs"
+                    >
+                      Create Account
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalMode('login');
+                        setAuthModalOpen(true);
+                      }}
+                      className="min-h-[38px] px-3.5 rounded-xl border border-gray-300 dark:border-gray-700 text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors"
+                    >
+                      Sign In
+                    </button>
+                  </div>
+                </div>
+              )}
               {/* Compact Single-Row Live Pulse Strip */}
               <section aria-label="Live Pulse Sprints" className="space-y-2.5">
                 <div className="flex items-center gap-2.5 overflow-x-auto pb-1 no-scrollbar">
@@ -2715,6 +3081,7 @@ export default function App() {
                     onToast={showToast}
                     globalMuted={globalMuted}
                     onToggleGlobalMute={() => setGlobalMuted((m) => !m)}
+                    onViewProfile={handleOpenUserProfile}
                   />
                 ))}
               </div>
@@ -2739,6 +3106,7 @@ export default function App() {
               onToggleJoinOrbit={handleToggleJoinOrbit}
               globalMuted={globalMuted}
               onToggleGlobalMute={() => setGlobalMuted((m) => !m)}
+              onViewProfile={handleOpenUserProfile}
             />
           )}
 
@@ -2910,6 +3278,7 @@ export default function App() {
                       onToast={showToast}
                       globalMuted={globalMuted}
                       onToggleGlobalMute={() => setGlobalMuted((m) => !m)}
+                      onViewProfile={handleOpenUserProfile}
                     />
                   ))}
               </div>
@@ -2921,63 +3290,164 @@ export default function App() {
           ---------------------------------------------------------------- */}
           {activeTab === 'profile' && (
             <div className="max-w-2xl mx-auto px-4 pt-5 space-y-5">
-              {/* Minimalist Header Card */}
-              <div className="p-5 rounded-2xl bg-white dark:bg-[#13161E] border border-[#EAECEF] dark:border-[#1F2430] space-y-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex items-center gap-3.5">
-                    <div
-                      className={`w-16 h-16 rounded-2xl ${user.avatarColor} text-white font-bold text-xl flex items-center justify-center shrink-0`}
-                    >
-                      {user.initials}
+              {currentUser ? (
+                /* Authenticated Real User Profile Card */
+                <div className="p-5 rounded-3xl bg-white dark:bg-[#13161E] border border-[#EAECEF] dark:border-[#1F2430] space-y-4 shadow-xs">
+                  <div className="flex items-start justify-between gap-4 flex-wrap">
+                    <div className="flex items-center gap-3.5">
+                      <div className="relative">
+                        <div
+                          className={`w-16 h-16 rounded-2xl ${
+                            currentUser.avatarColor || 'bg-indigo-600'
+                          } text-white font-bold text-xl flex items-center justify-center shrink-0 shadow-md`}
+                        >
+                          {(currentUser.displayName || currentUser.username)
+                            .substring(0, 2)
+                            .toUpperCase()}
+                        </div>
+                        <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full border-2 border-white dark:border-[#13161E] bg-emerald-500" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h1 className="text-lg font-bold text-[#111827] dark:text-[#F3F4F6]">
+                            {currentUser.displayName || currentUser.username}
+                          </h1>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>Real Human</span>
+                          </span>
+                        </div>
+                        <p className="text-sm text-gray-500 dark:text-gray-400 font-mono mt-0.5">
+                          @{currentUser.username}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <h1 className="text-lg font-bold">{user.name}</h1>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">
-                        {user.handle}
-                      </p>
-                    </div>
-                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditName(user.name);
-                      setEditBio(user.bio);
-                      setEditSkills(user.skills.join(', '));
-                      setEditProfileOpen(true);
-                    }}
-                    className="min-h-[44px] px-4 rounded-xl border border-[#EAECEF] dark:border-[#1F2430] text-xs font-semibold flex items-center gap-1.5 hover:bg-gray-50 dark:hover:bg-white/5"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>Edit Profile</span>
-                  </button>
-                </div>
-
-                <p className="text-sm text-gray-700 dark:text-gray-300 leading-relaxed">
-                  {user.bio}
-                </p>
-
-                {/* Skill Pills & Collaborations Counter */}
-                <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {user.skills.map((skill) => (
-                      <span
-                        key={skill}
-                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[#F8F9FA] dark:bg-[#0A0C10] border border-[#EAECEF] dark:border-[#1F2430] text-gray-700 dark:text-gray-300"
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditName(currentUser.displayName || currentUser.username);
+                          setEditBio(currentUser.bio || '');
+                          setEditSkills(currentUser.skills?.join(', ') || 'TypeScript, UI Design');
+                          setEditProfileOpen(true);
+                        }}
+                        className="min-h-[40px] px-3.5 rounded-xl border border-[#EAECEF] dark:border-[#1F2430] text-xs font-semibold flex items-center gap-1.5 hover:bg-gray-50 dark:hover:bg-white/5 transition-colors"
                       >
-                        {skill}
-                      </span>
-                    ))}
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit Profile</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleLogOut}
+                        className="min-h-[40px] px-3 rounded-xl border border-rose-200 dark:border-rose-950/60 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors flex items-center gap-1.5"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{user.collaborationsCompleted} Collaborations Completed</span>
+                  <p className="text-sm text-gray-700 dark:text-gray-300 leading-relaxed">
+                    {currentUser.bio || 'Product engineer & spatial interface explorer.'}
+                  </p>
+
+                  {/* Real Social Action Bar */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFriendsModalTab('friends');
+                        setFriendsModalOpen(true);
+                      }}
+                      className="p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0A0C10] border border-[#EAECEF] dark:border-[#1F2430] text-left hover:border-[#4F46E5] transition-colors"
+                    >
+                      <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 block">
+                        Friends & Network
+                      </span>
+                      <span className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] flex items-center gap-1.5 mt-0.5">
+                        <Users className="w-4 h-4 text-[#4F46E5]" />
+                        <span>Manage Friends</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFriendsModalTab('find');
+                        setFriendsModalOpen(true);
+                      }}
+                      className="p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0A0C10] border border-[#EAECEF] dark:border-[#1F2430] text-left hover:border-[#4F46E5] transition-colors"
+                    >
+                      <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 block">
+                        Discover Humans
+                      </span>
+                      <span className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] flex items-center gap-1.5 mt-0.5">
+                        <Search className="w-4 h-4 text-emerald-500" />
+                        <span>Find Users</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFriendsModalTab('requests');
+                        setFriendsModalOpen(true);
+                      }}
+                      className="p-3 rounded-2xl bg-[#F8F9FA] dark:bg-[#0A0C10] border border-[#EAECEF] dark:border-[#1F2430] text-left hover:border-[#4F46E5] transition-colors col-span-2 sm:col-span-1"
+                    >
+                      <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 block">
+                        Pending Requests
+                      </span>
+                      <span className="text-base font-bold text-[#111827] dark:text-[#F3F4F6] flex items-center gap-1.5 mt-0.5">
+                        <Clock className="w-4 h-4 text-[#F43F5E]" />
+                        <span>{pendingRequestsCount} Pending</span>
+                      </span>
+                    </button>
                   </div>
                 </div>
+              ) : (
+                /* Guest Sign-In Prompt Card */
+                <div className="p-8 rounded-3xl bg-white dark:bg-[#13161E] border border-[#EAECEF] dark:border-[#1F2430] text-center space-y-4 shadow-sm">
+                  <div className="w-16 h-16 rounded-3xl bg-indigo-50 dark:bg-indigo-950/40 text-[#4F46E5] flex items-center justify-center mx-auto text-2xl font-bold">
+                    <User className="w-8 h-8" />
+                  </div>
+                  <div>
+                    <h2 className="text-xl font-bold text-[#111827] dark:text-[#F3F4F6]">
+                      Claim Your Unique ORBIT Account
+                    </h2>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-sm mx-auto leading-relaxed">
+                      Only real people. No bots, fake accounts, or pre-populated profiles. Register with just a unique username and password.
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalMode('register');
+                        setAuthModalOpen(true);
+                      }}
+                      className="min-h-[44px] px-6 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold transition-colors shadow-sm"
+                    >
+                      Create Account
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModalMode('login');
+                        setAuthModalOpen(true);
+                      }}
+                      className="min-h-[44px] px-5 rounded-xl border border-gray-300 dark:border-gray-700 text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 transition-colors"
+                    >
+                      Sign In
+                    </button>
+                  </div>
+                </div>
+              )}
 
-                {/* Compact 12-Week Ship Log Heatmap */}
-                <div className="pt-3 border-t border-[#EAECEF] dark:border-[#1F2430]">
+              {/* Minimalist Profile Stats & Heatmap */}
+              <div className="p-5 rounded-3xl bg-white dark:bg-[#13161E] border border-[#EAECEF] dark:border-[#1F2430] space-y-4 shadow-xs">
                   <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400 mb-2">
                     <span className="font-medium">12-Week Ship Log</span>
                     <span>Consistent momentum</span>
@@ -3004,7 +3474,6 @@ export default function App() {
                     })}
                   </div>
                 </div>
-              </div>
 
               {/* Clean Profile Content Tabs */}
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
@@ -3067,6 +3536,7 @@ export default function App() {
                       onToast={showToast}
                       globalMuted={globalMuted}
                       onToggleGlobalMute={() => setGlobalMuted((m) => !m)}
+                      onViewProfile={handleOpenUserProfile}
                     />
                   ));
                 })()}
@@ -3407,6 +3877,72 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Real User Authentication Modal */}
+        <AuthModal
+          isOpen={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          initialMode={authModalMode}
+          onSuccess={(loggedInUser) => {
+            setCurrentUser(loggedInUser);
+            showToast(`Welcome to ORBIT, @${loggedInUser.username}!`);
+          }}
+        />
+
+        {/* Real Friends & User Discovery Modal */}
+        <FriendsModal
+          isOpen={friendsModalOpen}
+          onClose={() => setFriendsModalOpen(false)}
+          currentUser={currentUser}
+          initialTab={friendsModalTab}
+          onOpenChat={handleOpenChatWithFriend}
+          onStartCall={handleStartCallWithFriend}
+          onViewProfile={handleOpenUserProfile}
+          onToast={showToast}
+        />
+
+        {/* Real-Time Private 1-on-1 Messaging Modal */}
+        <ChatModal
+          isOpen={chatModalOpen}
+          onClose={() => {
+            setChatModalOpen(false);
+            setActiveChatFriend(null);
+          }}
+          friend={activeChatFriend}
+          currentUser={currentUser}
+          onStartCall={handleStartCallWithFriend}
+        />
+
+        {/* Real WebRTC Voice & Video Call Modal */}
+        <CallModal
+          isOpen={callModalOpen}
+          onClose={() => {
+            setCallModalOpen(false);
+            setCallTargetUser(null);
+            setIncomingCallOffer(null);
+          }}
+          currentUser={currentUser}
+          targetUser={callTargetUser}
+          callType={callType}
+          initialStatus={callInitialStatus}
+          incomingOffer={incomingCallOffer}
+        />
+
+        {/* User Public Profile & Action Modal */}
+        <UserProfileModal
+          isOpen={userProfileModalOpen}
+          onClose={() => {
+            setUserProfileModalOpen(false);
+            setViewingProfileUser(null);
+          }}
+          user={viewingProfileUser}
+          currentUser={currentUser}
+          onSendFriendRequest={handleSendFriendRequest}
+          onAcceptFriendRequest={handleAcceptFriendRequest}
+          onRemoveFriend={handleRemoveFriend}
+          onOpenChat={handleOpenChatWithFriend}
+          onStartCall={handleStartCallWithFriend}
+        />
 
         {/* Calm Non-Intrusive Toast Notification */}
         {toastMessage && (
